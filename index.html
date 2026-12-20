@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>景点雷达</title>
+  </head>
+  <body>
+    <header class="top">
+      <h1>景点雷达</h1>
+      <form id="search">
+        <input id="q" placeholder="输入国外城市或地点：京都、巴黎、Lisbon…" autocomplete="off" required />
+        <button>搜索</button>
+      </form>
+      <div class="opts">
+        <label><input type="checkbox" id="wide" /> 扩大范围（大城市用）</label>
+      </div>
+    </header>
+
+    <p id="status">输入一个地方开始。景点来自英文维基百科，中文名和简介来自 Wikidata，热度按近 30 天浏览量计算。</p>
+
+    <main>
+      <div id="map"></div>
+      <section class="cols">
+        <div class="col">
+          <h2><span class="dot hot"></span>热门</h2>
+          <ol id="hot" class="list"></ol>
+        </div>
+        <div class="col">
+          <h2><span class="dot gem"></span>小众</h2>
+          <label class="slider">
+            <span>稍冷门</span>
+            <input type="range" id="level" min="0" max="100" value="50" />
+            <span>很小众</span>
+          </label>
+          <ol id="gems" class="list"></ol>
+        </div>
+      </section>
+    </main>
+
+    <footer>数据：维基百科（CC BY-SA）、Wikidata（CC0）· 地图：© OpenStreetMap 贡献者</footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
