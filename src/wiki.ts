@@ -131,9 +131,10 @@ export async function fetchChinese(qids: string[]): Promise<Map<string, ZhInfo>>
 export function toPlace(r: RawPlace, zh?: ZhInfo): Place {
   return {
     key: r.qid ?? `en:${r.pageid}`,
-    title: zh?.label ?? r.title,
-    altTitle: zh?.label ? r.title : undefined,
-    description: zh?.description ?? r.description,
+    title: r.title,
+    description: r.description,
+    zhTitle: zh?.label,
+    zhDescription: zh?.description,
     text: [r.title, r.description, zh?.label, zh?.description].filter(Boolean).join(' '),
     thumb: r.thumb,
     lat: r.lat,

@@ -2,20 +2,33 @@ import 'leaflet/dist/leaflet.css'
 import './style.css'
 import L from 'leaflet'
 import { geocode, nearby } from './wiki'
-import { distanceKm, rank } from './rank'
+import { TIERS, distanceKm, rank, timesLess, type RankResult, type Tier } from './rank'
 import type { Center, Place } from './types'
+import {
+  STRINGS,
+  formatViews,
+  initialLang,
+  placeAltName,
+  placeDescription,
+  placeName,
+  type StaticKey,
+  type Strings,
+  type UiLang,
+} from './i18n'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 
 const form = $<HTMLFormElement>('search')
 const q = $<HTMLInputElement>('q')
 const wide = $<HTMLInputElement>('wide')
-const level = $<HTMLInputElement>('level')
+const tierButtons = [...document.querySelectorAll<HTMLButtonElement>('#tiers button')]
+const explain = $<HTMLParagraphElement>('explain')
 const status = $<HTMLParagraphElement>('status')
-const hotList = $<HTMLOListElement>('hot')
 const gemList = $<HTMLOListElement>('gems')
+const langBtn = $<HTMLButtonElement>('lang')
 
-const COLORS = { hot: '#e4572e', gem: '#138a72' }
+const TIER_COLORS: Record<Tier, string> = { known: '#d98e04', niche: '#138a72', secret: '#5b4bb7' }
+const SHOW_MAX = 24
 
 const map = L.map('map').setView([30, 110], 3)
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -25,14 +38,45 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
 const layer = L.layerGroup().addTo(map)
 const markers = new Map<string, L.CircleMarker>()
 
-let places: Place[] = []
 let center: Center | null = null
 let requestId = 0
+let result: RankResult | null = null
+let tier: Tier = 'niche'
 
-const setStatus = (text: string) => (status.textContent = text)
+const LANG_KEY = 'travel-finder-lang'
 
-function formatViews(v: number) {
-  return v >= 10000 ? `${(v / 10000).toFixed(1)}万` : String(v)
+function readSavedLang() {
+  try {
+    return localStorage.getItem(LANG_KEY)
+  } catch {
+    return null
+  }
+}
+
+let lang: UiLang = initialLang(readSavedLang(), navigator.language)
+const t = () => STRINGS[lang]
+
+let statusMessage: (s: Strings) => string = s => s.intro
+function setStatus(message: (s: Strings) => string) {
+  statusMessage = message
+  status.textContent = message(t())
+}
+
+function applyLanguage() {
+  const s = t()
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+  document.title = s.appTitle
+  document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(e => {
+    e.textContent = s[e.dataset.i18n as StaticKey]
+  })
+  document.querySelectorAll<HTMLInputElement>('[data-i18n-placeholder]').forEach(e => {
+    e.placeholder = s[e.dataset.i18nPlaceholder as StaticKey]
+  })
+  document.querySelectorAll<HTMLElement>('[data-i18n-aria]').forEach(e => {
+    e.setAttribute('aria-label', s[e.dataset.i18nAria as StaticKey])
+  })
+  status.textContent = statusMessage(s)
+  render()
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string) {
@@ -49,8 +93,8 @@ function focusPlace(p: Place) {
   document.querySelector(`.card[data-key="${CSS.escape(p.key)}"]`)?.classList.add('active')
 }
 
-function card(p: Place, kind: 'hot' | 'gem') {
-  const li = el('li', `card ${kind}`)
+function card(p: Place) {
+  const li = el('li', `card ${tier}`)
   li.dataset.key = p.key
   li.tabIndex = 0
 
@@ -61,18 +105,29 @@ function card(p: Place, kind: 'hot' | 'gem') {
     img.loading = 'lazy'
     li.append(img)
   } else {
-    li.append(el('div', 'noimg', '暂无图片'))
+    li.append(el('div', 'noimg', t().noImage))
   }
 
   const body = el('div', 'body')
-  body.append(el('h3', '', p.title))
-  if (p.altTitle && p.altTitle !== p.title) body.append(el('p', 'alt', p.altTitle))
-  if (p.description) body.append(el('p', 'desc', p.description))
+  body.append(el('h3', '', placeName(p, lang)))
+  const alt = placeAltName(p, lang)
+  if (alt) body.append(el('p', 'alt', alt))
+  const desc = placeDescription(p, lang)
+  if (desc) body.append(el('p', 'desc', desc))
   const km = center ? distanceKm(center, p).toFixed(1) : '?'
-  body.append(el('p', 'meta', `月浏览 ${formatViews(p.views)} · 距中心 ${km} km`))
+  body.append(el('p', 'meta', t().meta(formatViews(p.views, lang), km)))
+  const base = result?.baseline
+  if (base) {
+    const n = timesLess(p.views, base.views)
+    body.append(el('p', 'ratio', t().ratio(placeName(base, lang), Number.isFinite(n) ? n.toLocaleString() : '∞')))
+  }
 
   const links = el('p', 'links')
-  const entries: [string, string | undefined][] = [['中文维基', p.links.zh], ['English Wiki', p.links.en]]
+  const wikiLinks: [string, string | undefined][] = [
+    [t().zhWiki, p.links.zh],
+    [t().enWiki, p.links.en],
+  ]
+  const entries = lang === 'zh' ? wikiLinks : [...wikiLinks].reverse()
   for (const [label, url] of entries) {
     if (!url) continue
     const a = el('a', '', label)
@@ -90,18 +145,18 @@ function card(p: Place, kind: 'hot' | 'gem') {
   return li
 }
 
-function addMarker(p: Place, kind: 'hot' | 'gem') {
+function addMarker(p: Place) {
   const m = L.circleMarker([p.lat, p.lon], {
-    radius: kind === 'hot' ? 9 : 7,
+    radius: 8,
     color: '#fff',
     weight: 2,
-    fillColor: COLORS[kind],
+    fillColor: TIER_COLORS[tier],
     fillOpacity: 0.95,
   })
   const tip = el('div')
-  tip.append(el('strong', '', p.title))
+  tip.append(el('strong', '', placeName(p, lang)))
   m.bindPopup(tip)
-  m.bindTooltip(p.title)
+  m.bindTooltip(placeName(p, lang))
   m.on('click', () => {
     const c = document.querySelector(`.card[data-key="${CSS.escape(p.key)}"]`)
     c?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
@@ -112,22 +167,41 @@ function addMarker(p: Place, kind: 'hot' | 'gem') {
   markers.set(p.key, m)
 }
 
-function render() {
-  if (!center) return
-  const r = rank(places, { gemLevel: Number(level.value), exclude: center.key })
+function renderTierButtons() {
+  for (const b of tierButtons) {
+    const id = b.dataset.tier as Tier
+    const count = result ? result.tiers[id].length : undefined
+    b.textContent = count === undefined ? t().tierNames[id] : `${t().tierNames[id]} · ${count}`
+    b.disabled = !result
+    b.setAttribute('aria-pressed', String(id === tier))
+  }
+}
 
-  hotList.replaceChildren(...r.hot.map(p => card(p, 'hot')))
-  gemList.replaceChildren(...r.gems.map(p => card(p, 'gem')))
-  if (!r.gems.length) gemList.append(el('li', 'empty', '这里没找到够格的小众景点，试试勾选“扩大范围”。'))
+function render() {
+  renderTierButtons()
+  if (!center || !result) return
+  const r = result
+  const shown = r.tiers[tier].slice(0, SHOW_MAX)
+
+  gemList.replaceChildren(...shown.map(card))
+  if (!shown.length) gemList.append(el('li', 'empty', t().emptyTier))
 
   layer.clearLayers()
   markers.clear()
-  r.gems.forEach(p => addMarker(p, 'gem'))
-  r.hot.forEach(p => addMarker(p, 'hot'))
+  shown.forEach(addMarker)
 
-  setStatus(
-    `${center.title}：找到 ${places.length} 个维基词条，去掉车站、学校、历史事件等后剩 ${r.pool.length} 个，其中 ${r.gemCount} 个可作小众候选。`,
-  )
+  const rule = TIERS.find(x => x.id === tier)!
+  explain.textContent = r.baseline
+    ? t().explain(placeName(r.baseline, lang), formatViews(r.baseline.views, lang), t().rule(rule.min * 100, rule.max * 100))
+    : ''
+
+  const c = center
+  setStatus(s => s.summary(c.title, r.pool.length, r.famous.length))
+}
+
+function pickTier(r: RankResult) {
+  if (r.tiers[tier].length) return tier
+  return (['niche', 'secret', 'known'] as Tier[]).find(id => r.tiers[id].length) ?? tier
 }
 
 form.addEventListener('submit', async e => {
@@ -136,27 +210,43 @@ form.addEventListener('submit', async e => {
   if (!query) return
   const id = ++requestId
   form.classList.add('busy')
-  setStatus('正在定位…')
+  setStatus(s => s.locating)
   try {
     const c = await geocode(query)
     if (id !== requestId) return
     if (!c) {
-      setStatus(`维基百科上找不到“${query}”的位置，换个写法试试。`)
+      setStatus(s => s.notFound(query))
       return
     }
-    setStatus(`正在查 ${c.title} 附近的词条…`)
+    setStatus(s => s.searching(c.title))
     map.setView([c.lat, c.lon], wide.checked ? 11 : 12)
     const found = await nearby(c.lat, c.lon, { wide: wide.checked })
     if (id !== requestId) return
     center = c
-    places = found
+    result = rank(found, { exclude: c.key })
+    tier = pickTier(result)
     render()
   } catch (err) {
     console.error(err)
-    if (id === requestId) setStatus('连不上维基百科。如果你在中国大陆，需要先开代理。')
+    if (id === requestId) setStatus(s => s.offline)
   } finally {
     if (id === requestId) form.classList.remove('busy')
   }
 })
 
-level.addEventListener('input', render)
+for (const b of tierButtons) {
+  b.addEventListener('click', () => {
+    tier = b.dataset.tier as Tier
+    render()
+  })
+}
+
+langBtn.addEventListener('click', () => {
+  lang = lang === 'zh' ? 'en' : 'zh'
+  try {
+    localStorage.setItem(LANG_KEY, lang)
+  } catch {}
+  applyLanguage()
+})
+
+applyLanguage()

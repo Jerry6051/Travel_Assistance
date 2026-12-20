@@ -3,42 +3,40 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>景点雷达</title>
+    <title>小众景点雷达</title>
   </head>
   <body>
     <header class="top">
-      <h1>景点雷达</h1>
+      <h1 data-i18n="appTitle">小众景点雷达</h1>
       <form id="search">
-        <input id="q" placeholder="输入国外城市或地点：京都、巴黎、Lisbon…" autocomplete="off" required />
-        <button>搜索</button>
+        <input id="q" data-i18n-placeholder="placeholder" placeholder="输入城市或地点：京都、巴黎、Lisbon…" autocomplete="off" required />
+        <button data-i18n="search">搜索</button>
       </form>
       <div class="opts">
-        <label><input type="checkbox" id="wide" /> 扩大范围（大城市用）</label>
+        <label><input type="checkbox" id="wide" /> <span data-i18n="wide">扩大范围（大城市用）</span></label>
+        <button type="button" id="lang" class="lang" data-i18n="switchTo" data-i18n-aria="switchLabel" aria-label="切换到英文">English</button>
       </div>
     </header>
 
-    <p id="status">输入一个地方开始。景点来自英文维基百科，中文名和简介来自 Wikidata，热度按近 30 天浏览量计算。</p>
+    <p id="status"></p>
 
     <main>
       <div id="map"></div>
-      <section class="cols">
-        <div class="col">
-          <h2><span class="dot hot"></span>热门</h2>
-          <ol id="hot" class="list"></ol>
+      <section class="panel">
+        <div class="panel-head">
+          <h2 data-i18n="gems">小众景点</h2>
+          <div class="tiers" id="tiers" role="group">
+            <button type="button" data-tier="known" aria-pressed="false" disabled>小有名气</button>
+            <button type="button" data-tier="niche" aria-pressed="true" disabled>小众</button>
+            <button type="button" data-tier="secret" aria-pressed="false" disabled>秘境</button>
+          </div>
         </div>
-        <div class="col">
-          <h2><span class="dot gem"></span>小众</h2>
-          <label class="slider">
-            <span>稍冷门</span>
-            <input type="range" id="level" min="0" max="100" value="50" />
-            <span>很小众</span>
-          </label>
-          <ol id="gems" class="list"></ol>
-        </div>
+        <p id="explain" class="explain" data-i18n="pickHint">搜索后按冷门程度分成三档，点按钮切换。</p>
+        <ol id="gems" class="list"></ol>
       </section>
     </main>
 
-    <footer>数据：维基百科（CC BY-SA）、Wikidata（CC0）· 地图：© OpenStreetMap 贡献者</footer>
+    <footer data-i18n="footer">数据：维基百科（CC BY-SA）、Wikidata（CC0）· 地图：© OpenStreetMap 贡献者</footer>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

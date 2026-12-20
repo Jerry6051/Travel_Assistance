@@ -72,14 +72,14 @@ describe('fetchChinese', () => {
 describe('toPlace', () => {
   const raw = { pageid: 52, title: 'Gion', description: 'Geisha district in Kyoto', lat: 35, lon: 135.7, views: 2000, qid: 'Q1', url: 'en-url' }
 
-  it('shows the Chinese name with the English one underneath', () => {
+  it('keeps both the English and the Chinese text', () => {
     const p = toPlace(raw, { label: '祇园', description: '京都的花街', url: 'zh-url' })
-    expect(p).toMatchObject({ key: 'Q1', title: '祇园', altTitle: 'Gion', description: '京都的花街', links: { en: 'en-url', zh: 'zh-url' } })
+    expect(p).toMatchObject({ key: 'Q1', title: 'Gion', zhTitle: '祇园', zhDescription: '京都的花街', links: { en: 'en-url', zh: 'zh-url' } })
     expect(p.text).toContain('Geisha district')
   })
 
-  it('falls back to English when Wikidata has no Chinese', () => {
+  it('leaves the Chinese fields empty when Wikidata has none', () => {
     const p = toPlace(raw, { label: undefined, description: undefined })
-    expect(p).toMatchObject({ title: 'Gion', altTitle: undefined, description: 'Geisha district in Kyoto' })
+    expect(p).toMatchObject({ title: 'Gion', zhTitle: undefined, description: 'Geisha district in Kyoto' })
   })
 })
