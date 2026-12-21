@@ -6,26 +6,29 @@
     <title>小众景点雷达</title>
   </head>
   <body>
+    <a class="skip" href="#results-heading" data-i18n="skip">跳到搜索结果</a>
     <header class="top">
       <h1 data-i18n="appTitle">小众景点雷达</h1>
-      <form id="search">
-        <input id="q" data-i18n-placeholder="placeholder" placeholder="输入城市或地点：京都、巴黎、Lisbon…" autocomplete="off" required />
-        <button data-i18n="search">搜索</button>
+      <form id="search" role="search">
+        <label for="q" class="sr-only" data-i18n="searchLabel">要找的地方</label>
+        <input id="q" data-i18n-placeholder="placeholder" placeholder="输入国外城市或地点：京都、巴黎、Lisbon…" autocomplete="off" required />
+        <button type="submit" data-i18n="search">搜索</button>
       </form>
       <div class="opts">
         <label><input type="checkbox" id="wide" /> <span data-i18n="wide">扩大范围（大城市用）</span></label>
-        <button type="button" id="lang" class="lang" data-i18n="switchTo" data-i18n-aria="switchLabel" aria-label="切换到英文">English</button>
+        <button type="button" id="lang" class="lang" lang="en" data-i18n="switchTo">English</button>
       </div>
     </header>
 
-    <p id="status"></p>
+    <p id="status" class="status" role="status"></p>
+    <div id="alert" class="alert" role="alert"></div>
 
     <main>
-      <div id="map"></div>
-      <section class="panel">
+      <div id="map" data-i18n-aria="mapLabel" aria-label="景点地图"></div>
+      <section class="panel" id="results" aria-labelledby="results-heading">
         <div class="panel-head">
-          <h2 data-i18n="gems">小众景点</h2>
-          <div class="tiers" id="tiers" role="group">
+          <h2 id="results-heading" tabindex="-1" data-i18n="gems">小众景点</h2>
+          <div class="tiers" id="tiers" role="group" data-i18n-aria="tierGroup" aria-label="冷门程度">
             <button type="button" data-tier="known" aria-pressed="false" disabled>小有名气</button>
             <button type="button" data-tier="niche" aria-pressed="true" disabled>小众</button>
             <button type="button" data-tier="secret" aria-pressed="false" disabled>秘境</button>

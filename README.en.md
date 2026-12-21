@@ -2,7 +2,7 @@
 
 English | [中文](README.md)
 
-Type a city or place to find nearby sights that are worth visiting but see few tourists, marked on a map. Places come from English Wikipedia; Chinese names, descriptions and Chinese Wikipedia links come from Wikidata. No API key needed.
+Type a city or place abroad to find nearby sights that are worth visiting but see few tourists, marked on a map. Places come from English Wikipedia; Chinese names, descriptions and Chinese Wikipedia links come from Wikidata. No API key needed.
 
 ## Features
 

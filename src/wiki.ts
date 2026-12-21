@@ -1,47 +1,85 @@
 import type { Center, Place, RawPlace, ZhInfo } from './types'
+import { Err, Ok, type FetchError, type Result, type SearchError } from './result'
 
 const RADIUS = 10000
 const MAX_CONTINUE = 20
 const WIKIDATA_BATCH = 50
+export const TIMEOUT_MS = 15000
 
 export const hasCJK = (s: string) => /[\u3400-\u9fff]/.test(s)
 
-async function getJson(base: string, params: Record<string, string | number>): Promise<any> {
+export async function getJson(
+  base: string,
+  params: Record<string, string | number>,
+  signal?: AbortSignal,
+): Promise<Result<any, FetchError>> {
+  if (signal?.aborted) return Err({ kind: 'aborted' })
   const url = new URL(base)
   const all = { format: 'json', formatversion: 2, origin: '*', ...params }
   for (const [k, v] of Object.entries(all)) url.searchParams.set(k, String(v))
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`${url.host} ${res.status}`)
-  return res.json()
+
+  const ctrl = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    ctrl.abort()
+  }, TIMEOUT_MS)
+  const onAbort = () => ctrl.abort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+
+  try {
+    const res = await fetch(url, { signal: ctrl.signal })
+    if (res.status === 429) return Err({ kind: 'rate_limited' })
+    if (!res.ok) return Err({ kind: 'http', status: res.status })
+    const data = await res.json()
+    if (!data || typeof data !== 'object') return Err({ kind: 'bad_response' })
+    if (data.error) {
+      return Err(data.error.code === 'ratelimited' || data.error.code === 'maxlag' ? { kind: 'rate_limited' } : { kind: 'bad_response' })
+    }
+    return Ok(data)
+  } catch (e) {
+    if (timedOut) return Err({ kind: 'timeout' })
+    if (signal?.aborted) return Err({ kind: 'aborted' })
+    if (e instanceof SyntaxError) return Err({ kind: 'bad_response' })
+    return Err({ kind: 'network' })
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
 }
 
-const wiki = (lang: 'en' | 'zh', params: Record<string, string | number>) =>
-  getJson(`https://${lang}.wikipedia.org/w/api.php`, { action: 'query', ...params })
+const wiki = (lang: 'en' | 'zh', params: Record<string, string | number>, signal?: AbortSignal) =>
+  getJson(`https://${lang}.wikipedia.org/w/api.php`, { action: 'query', ...params }, signal)
 
-export async function geocode(query: string): Promise<Center | null> {
+export async function geocode(query: string, signal?: AbortSignal): Promise<Result<Center, SearchError>> {
   const order: ('en' | 'zh')[] = hasCJK(query) ? ['zh', 'en'] : ['en', 'zh']
   for (const lang of order) {
-    const data = await wiki(lang, {
-      generator: 'search',
-      gsrsearch: query,
-      gsrlimit: 5,
-      prop: 'coordinates|pageprops|info',
-      colimit: 'max',
-      ppprop: 'wikibase_item',
-      inprop: 'varianttitles',
-    })
-    const pages: any[] = (data.query?.pages ?? []).sort((a: any, b: any) => a.index - b.index)
+    const res = await wiki(
+      lang,
+      {
+        generator: 'search',
+        gsrsearch: query,
+        gsrlimit: 5,
+        prop: 'coordinates|pageprops|info',
+        colimit: 'max',
+        ppprop: 'wikibase_item',
+        inprop: 'varianttitles',
+      },
+      signal,
+    )
+    if (!res.ok) return res
+    const pages: any[] = (res.value.query?.pages ?? []).sort((a: any, b: any) => a.index - b.index)
     const hit = pages.find(p => p.coordinates?.length)
     if (hit) {
-      return {
+      return Ok({
         key: hit.pageprops?.wikibase_item ?? `${lang}:${hit.pageid}`,
         title: hit.varianttitles?.['zh-cn'] ?? hit.title,
         lat: hit.coordinates[0].lat,
         lon: hit.coordinates[0].lon,
-      }
+      })
     }
   }
-  return null
+  return Err({ kind: 'not_found' })
 }
 
 function sumViews(pv: Record<string, number | null> | undefined) {
@@ -49,7 +87,7 @@ function sumViews(pv: Record<string, number | null> | undefined) {
   return Object.values(pv).reduce<number>((s, v) => s + (v ?? 0), 0)
 }
 
-export async function nearbyOnce(lat: number, lon: number): Promise<RawPlace[]> {
+export async function nearbyOnce(lat: number, lon: number, signal?: AbortSignal): Promise<Result<RawPlace[], FetchError>> {
   const base = {
     generator: 'geosearch',
     ggscoord: `${lat}|${lon}`,
@@ -67,12 +105,13 @@ export async function nearbyOnce(lat: number, lon: number): Promise<RawPlace[]> 
   const pages = new Map<number, any>()
   let cont: Record<string, string> = {}
   for (let i = 0; i < MAX_CONTINUE; i++) {
-    const data = await wiki('en', { ...base, ...cont })
-    for (const p of data.query?.pages ?? []) {
+    const res = await wiki('en', { ...base, ...cont }, signal)
+    if (!res.ok) return res
+    for (const p of res.value.query?.pages ?? []) {
       pages.set(p.pageid, Object.assign(pages.get(p.pageid) ?? {}, p))
     }
-    if (!data.continue) break
-    cont = data.continue
+    if (!res.value.continue) break
+    cont = res.value.continue
   }
   const out: RawPlace[] = []
   for (const p of pages.values()) {
@@ -90,42 +129,53 @@ export async function nearbyOnce(lat: number, lon: number): Promise<RawPlace[]> 
       url: p.fullurl ?? `https://en.wikipedia.org/?curid=${p.pageid}`,
     })
   }
-  return out
+  return Ok(out)
 }
 
 const isZh = (v: any) => typeof v?.language === 'string' && v.language.startsWith('zh')
 
-export async function fetchChinese(qids: string[]): Promise<Map<string, ZhInfo>> {
-  const out = new Map<string, ZhInfo>()
+export async function fetchChinese(
+  qids: string[],
+  signal?: AbortSignal,
+): Promise<{ info: Map<string, ZhInfo>; failed: boolean }> {
+  const info = new Map<string, ZhInfo>()
   const ids = [...new Set(qids)]
   const batches = Array.from({ length: Math.ceil(ids.length / WIKIDATA_BATCH) }, (_, i) =>
     ids.slice(i * WIKIDATA_BATCH, (i + 1) * WIKIDATA_BATCH),
   )
-  const results = await Promise.allSettled(
+  const results = await Promise.all(
     batches.map(b =>
-      getJson('https://www.wikidata.org/w/api.php', {
-        action: 'wbgetentities',
-        ids: b.join('|'),
-        props: 'labels|descriptions|sitelinks/urls',
-        sitefilter: 'zhwiki',
-        languages: 'zh-cn',
-        languagefallback: 1,
-      }),
+      getJson(
+        'https://www.wikidata.org/w/api.php',
+        {
+          action: 'wbgetentities',
+          ids: b.join('|'),
+          props: 'labels|descriptions|sitelinks/urls',
+          sitefilter: 'zhwiki',
+          languages: 'zh-cn',
+          languagefallback: 1,
+        },
+        signal,
+      ),
     ),
   )
+  let failed = false
   for (const r of results) {
-    if (r.status !== 'fulfilled') continue
+    if (!r.ok) {
+      failed = true
+      continue
+    }
     for (const [id, e] of Object.entries<any>(r.value.entities ?? {})) {
       const label = e.labels?.['zh-cn']
       const desc = e.descriptions?.['zh-cn']
-      out.set(id, {
+      info.set(id, {
         label: isZh(label) ? label.value : undefined,
         description: isZh(desc) ? desc.value : undefined,
         url: e.sitelinks?.zhwiki?.url,
       })
     }
   }
-  return out
+  return { info, failed }
 }
 
 export function toPlace(r: RawPlace, zh?: ZhInfo): Place {
@@ -157,15 +207,34 @@ export function gridPoints(lat: number, lon: number, wide: boolean) {
   ]
 }
 
-export async function nearby(lat: number, lon: number, opt: { wide: boolean }): Promise<Place[]> {
-  const results = await Promise.allSettled(gridPoints(lat, lon, opt.wide).map(p => nearbyOnce(p.lat, p.lon)))
-  const ok = results.filter(r => r.status === 'fulfilled')
-  if (!ok.length) throw (results[0] as PromiseRejectedResult).reason
+export interface NearbyResult {
+  places: Place[]
+  partial: boolean
+  zhMissing: boolean
+}
+
+export async function nearby(
+  lat: number,
+  lon: number,
+  opt: { wide: boolean; signal?: AbortSignal },
+): Promise<Result<NearbyResult, FetchError>> {
+  const results = await Promise.all(gridPoints(lat, lon, opt.wide).map(p => nearbyOnce(p.lat, p.lon, opt.signal)))
+  if (opt.signal?.aborted) return Err({ kind: 'aborted' })
+  const ok = results.flatMap(r => (r.ok ? [r.value] : []))
+  if (!ok.length) return results.find(r => !r.ok) as { ok: false; error: FetchError }
 
   const unique = new Map<number, RawPlace>()
-  for (const r of ok.flatMap(r => r.value)) unique.set(r.pageid, r)
+  for (const r of ok.flat()) unique.set(r.pageid, r)
   const raws = [...unique.values()]
 
-  const zh = await fetchChinese(raws.flatMap(r => (r.qid ? [r.qid] : [])))
-  return raws.map(r => toPlace(r, r.qid ? zh.get(r.qid) : undefined))
+  const zh = await fetchChinese(
+    raws.flatMap(r => (r.qid ? [r.qid] : [])),
+    opt.signal,
+  )
+  if (opt.signal?.aborted) return Err({ kind: 'aborted' })
+  return Ok({
+    places: raws.map(r => toPlace(r, r.qid ? zh.info.get(r.qid) : undefined)),
+    partial: ok.length < results.length,
+    zhMissing: zh.failed,
+  })
 }

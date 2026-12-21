@@ -3,6 +3,7 @@ import './style.css'
 import L from 'leaflet'
 import { geocode, nearby } from './wiki'
 import { TIERS, distanceKm, rank, timesLess, type RankResult, type Tier } from './rank'
+import type { SearchError } from './result'
 import type { Center, Place } from './types'
 import {
   STRINGS,
@@ -24,11 +25,17 @@ const wide = $<HTMLInputElement>('wide')
 const tierButtons = [...document.querySelectorAll<HTMLButtonElement>('#tiers button')]
 const explain = $<HTMLParagraphElement>('explain')
 const status = $<HTMLParagraphElement>('status')
+const alertBox = $<HTMLDivElement>('alert')
+const results = $<HTMLElement>('results')
+const resultsHeading = $<HTMLHeadingElement>('results-heading')
 const gemList = $<HTMLOListElement>('gems')
 const langBtn = $<HTMLButtonElement>('lang')
 
-const TIER_COLORS: Record<Tier, string> = { known: '#d98e04', niche: '#138a72', secret: '#5b4bb7' }
+const TIER_COLORS: Record<Tier, string> = { known: '#b07400', niche: '#0e7461', secret: '#5b4bb7' }
 const SHOW_MAX = 24
+const LANG_KEY = 'travel-finder-lang'
+
+const reduceMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
 
 const map = L.map('map').setView([30, 110], 3)
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -39,11 +46,10 @@ const layer = L.layerGroup().addTo(map)
 const markers = new Map<string, L.CircleMarker>()
 
 let center: Center | null = null
-let requestId = 0
 let result: RankResult | null = null
+let notices: (keyof Strings)[] = []
 let tier: Tier = 'niche'
-
-const LANG_KEY = 'travel-finder-lang'
+let search: AbortController | null = null
 
 function readSavedLang() {
   try {
@@ -55,16 +61,42 @@ function readSavedLang() {
 
 let lang: UiLang = initialLang(readSavedLang(), navigator.language)
 const t = () => STRINGS[lang]
+const htmlLang = (l: UiLang) => (l === 'zh' ? 'zh-CN' : 'en')
 
-let statusMessage: (s: Strings) => string = s => s.intro
-function setStatus(message: (s: Strings) => string) {
+type Message = ((s: Strings) => string) | null
+let statusMessage: Message = s => s.intro
+let alertMessage: Message = null
+
+function setStatus(message: Message) {
   statusMessage = message
-  status.textContent = message(t())
+  status.textContent = message ? message(t()) : ''
+}
+
+function setAlert(message: Message) {
+  alertMessage = message
+  alertBox.textContent = message ? message(t()) : ''
+}
+
+function errorMessage(error: SearchError, query: string): (s: Strings) => string {
+  switch (error.kind) {
+    case 'not_found':
+      return s => s.notFound(query)
+    case 'timeout':
+      return s => s.timeout
+    case 'rate_limited':
+      return s => s.rateLimited
+    case 'http':
+      return s => s.httpError(error.status)
+    case 'bad_response':
+      return s => s.badResponse
+    default:
+      return s => s.offline
+  }
 }
 
 function applyLanguage() {
   const s = t()
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+  document.documentElement.lang = htmlLang(lang)
   document.title = s.appTitle
   document.querySelectorAll<HTMLElement>('[data-i18n]').forEach(e => {
     e.textContent = s[e.dataset.i18n as StaticKey]
@@ -75,7 +107,9 @@ function applyLanguage() {
   document.querySelectorAll<HTMLElement>('[data-i18n-aria]').forEach(e => {
     e.setAttribute('aria-label', s[e.dataset.i18nAria as StaticKey])
   })
-  status.textContent = statusMessage(s)
+  langBtn.lang = htmlLang(lang === 'zh' ? 'en' : 'zh')
+  status.textContent = statusMessage ? statusMessage(s) : ''
+  alertBox.textContent = alertMessage ? alertMessage(s) : ''
   render()
 }
 
@@ -86,17 +120,28 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e
 }
 
-function focusPlace(p: Place) {
-  map.flyTo([p.lat, p.lon], Math.max(map.getZoom(), 15), { duration: 0.6 })
-  markers.get(p.key)?.openPopup()
+function markActive(key: string) {
   document.querySelectorAll('.card.active').forEach(c => c.classList.remove('active'))
-  document.querySelector(`.card[data-key="${CSS.escape(p.key)}"]`)?.classList.add('active')
+  const c = [...document.querySelectorAll<HTMLElement>('.card')].find(x => x.dataset.key === key)
+  c?.classList.add('active')
+  return c
+}
+
+function focusPlace(p: Place) {
+  const zoom = Math.max(map.getZoom(), 15)
+  if (reduceMotion()) map.setView([p.lat, p.lon], zoom)
+  else map.flyTo([p.lat, p.lon], zoom, { duration: 0.6 })
+  markers.get(p.key)?.openPopup()
+  markActive(p.key)
+}
+
+function nameLang(p: Place) {
+  return lang === 'zh' && !p.zhTitle ? 'en' : htmlLang(lang)
 }
 
 function card(p: Place) {
   const li = el('li', `card ${tier}`)
   li.dataset.key = p.key
-  li.tabIndex = 0
 
   if (p.thumb) {
     const img = el('img')
@@ -109,11 +154,28 @@ function card(p: Place) {
   }
 
   const body = el('div', 'body')
-  body.append(el('h3', '', placeName(p, lang)))
+  const name = placeName(p, lang)
+  const h3 = el('h3')
+  const btn = el('button', 'place-btn')
+  btn.type = 'button'
+  const nameSpan = el('span', '', name)
+  nameSpan.lang = nameLang(p)
+  btn.append(nameSpan, el('span', 'sr-only', t().onMap))
+  h3.append(btn)
+  body.append(h3)
+
   const alt = placeAltName(p, lang)
-  if (alt) body.append(el('p', 'alt', alt))
+  if (alt) {
+    const altP = el('p', 'alt', alt)
+    altP.lang = lang === 'zh' ? 'en' : 'zh-CN'
+    body.append(altP)
+  }
   const desc = placeDescription(p, lang)
-  if (desc) body.append(el('p', 'desc', desc))
+  if (desc) {
+    const d = el('p', 'desc', desc)
+    d.lang = lang === 'zh' && !p.zhDescription ? 'en' : htmlLang(lang)
+    body.append(d)
+  }
   const km = center ? distanceKm(center, p).toFixed(1) : '?'
   body.append(el('p', 'meta', t().meta(formatViews(p.views, lang), km)))
   const base = result?.baseline
@@ -123,25 +185,27 @@ function card(p: Place) {
   }
 
   const links = el('p', 'links')
-  const wikiLinks: [string, string | undefined][] = [
-    [t().zhWiki, p.links.zh],
-    [t().enWiki, p.links.en],
+  const wikiLinks: [string, string | undefined, string][] = [
+    [t().zhWiki, p.links.zh, 'zh-CN'],
+    [t().enWiki, p.links.en, 'en'],
   ]
-  const entries = lang === 'zh' ? wikiLinks : [...wikiLinks].reverse()
-  for (const [label, url] of entries) {
+  for (const [label, url, hreflang] of lang === 'zh' ? wikiLinks : [...wikiLinks].reverse()) {
     if (!url) continue
     const a = el('a', '', label)
     a.href = url
+    a.hreflang = hreflang
     a.target = '_blank'
     a.rel = 'noopener'
-    a.addEventListener('click', e => e.stopPropagation())
+    a.setAttribute('aria-label', t().wikiLink(label, name))
     links.append(a)
   }
   body.append(links)
   li.append(body)
 
-  li.addEventListener('click', () => focusPlace(p))
-  li.addEventListener('keydown', e => e.key === 'Enter' && focusPlace(p))
+  li.addEventListener('click', e => {
+    if ((e.target as Element).closest('a')) return
+    focusPlace(p)
+  })
   return li
 }
 
@@ -158,10 +222,9 @@ function addMarker(p: Place) {
   m.bindPopup(tip)
   m.bindTooltip(placeName(p, lang))
   m.on('click', () => {
-    const c = document.querySelector(`.card[data-key="${CSS.escape(p.key)}"]`)
-    c?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    document.querySelectorAll('.card.active').forEach(x => x.classList.remove('active'))
-    c?.classList.add('active')
+    const c = markActive(p.key)
+    c?.querySelector('button')?.focus({ preventScroll: true })
+    c?.scrollIntoView({ behavior: reduceMotion() ? 'auto' : 'smooth', block: 'nearest' })
   })
   m.addTo(layer)
   markers.set(p.key, m)
@@ -196,7 +259,8 @@ function render() {
     : ''
 
   const c = center
-  setStatus(s => s.summary(c.title, r.pool.length, r.famous.length))
+  const extra = notices
+  setStatus(s => [s.summary(c.title, r.pool.length, r.famous.length), ...extra.map(k => s[k] as string)].join(' '))
 }
 
 function pickTier(r: RankResult) {
@@ -208,29 +272,46 @@ form.addEventListener('submit', async e => {
   e.preventDefault()
   const query = q.value.trim()
   if (!query) return
-  const id = ++requestId
+  search?.abort()
+  const ctrl = new AbortController()
+  search = ctrl
+  const { signal } = ctrl
+
   form.classList.add('busy')
+  results.setAttribute('aria-busy', 'true')
+  setAlert(null)
   setStatus(s => s.locating)
   try {
-    const c = await geocode(query)
-    if (id !== requestId) return
-    if (!c) {
-      setStatus(s => s.notFound(query))
+    const c = await geocode(query, signal)
+    if (signal.aborted) return
+    if (!c.ok) {
+      setStatus(null)
+      setAlert(errorMessage(c.error, query))
       return
     }
-    setStatus(s => s.searching(c.title))
-    map.setView([c.lat, c.lon], wide.checked ? 11 : 12)
-    const found = await nearby(c.lat, c.lon, { wide: wide.checked })
-    if (id !== requestId) return
-    center = c
-    result = rank(found, { exclude: c.key })
+    setStatus(s => s.searching(c.value.title))
+    map.setView([c.value.lat, c.value.lon], wide.checked ? 11 : 12)
+    const found = await nearby(c.value.lat, c.value.lon, { wide: wide.checked, signal })
+    if (signal.aborted) return
+    if (!found.ok) {
+      setStatus(null)
+      setAlert(errorMessage(found.error, query))
+      return
+    }
+    center = c.value
+    result = rank(found.value.places, { exclude: c.value.key })
+    notices = [
+      ...(found.value.partial ? (['partial'] as const) : []),
+      ...(found.value.zhMissing ? (['zhMissing'] as const) : []),
+    ]
     tier = pickTier(result)
     render()
-  } catch (err) {
-    console.error(err)
-    if (id === requestId) setStatus(s => s.offline)
+    resultsHeading.focus()
   } finally {
-    if (id === requestId) form.classList.remove('busy')
+    if (search === ctrl) {
+      form.classList.remove('busy')
+      results.removeAttribute('aria-busy')
+    }
   }
 })
 
